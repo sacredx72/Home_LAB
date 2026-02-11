@@ -1,5 +1,6 @@
 https://blog.kye.dev/proxmox-zfs-mounts
 https://forum.proxmox.com/threads/tutorial-unprivileged-lxcs-mount-cifs-shares.101795/
+https://github.com/kyeotic/homelab/blob/main/docs/proxmox.md
 Как это работает
 Proxmox сопоставляет пользователей и группы на хосте (т.е. самом Proxmox) с пользователями и группами на LXC, добавляя 100_000. Таким образом, корневой пользователь на LXC — это пользователь 100000 на хосте.
 
