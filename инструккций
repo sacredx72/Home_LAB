@@ -1,0 +1,9 @@
+
+wget https://github.com/sacredx72/Home_LAB/blob/main/deploy_vpn_stack.sh
+
+
+ihpan.nad.cloud-ip.cc
+
+chmod +x deploy_vpn_stack.sh
+
+sudo ./deploy_vpn_stack.sh
