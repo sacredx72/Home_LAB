@@ -1,4 +1,5 @@
-
+apt update && upgrade -y
+apt install jq nano wget cron -y
 wget https://github.com/sacredx72/Home_LAB/blob/main/deploy_vpn_stack.sh
 
 
