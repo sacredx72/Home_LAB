@@ -319,12 +319,14 @@ services:
       - ./appdata/redis:/data
 
   immich-db:
-    image: tensorchord/pgvecto-rs:pg16-v0.2.0
+    image: ghcr.io/immich-app/postgres:16-vectorchord1.1.1
     container_name: immich_db
+    restart: unless-stopped
     environment:
-      - POSTGRES_PASSWORD=...
+      - POSTGRES_PASSWORD=immich   # замените на ваш пароль
       - POSTGRES_USER=immich
       - POSTGRES_DB=immich
+      - POSTGRES_INITDB_ARGS=--data-checksums
     volumes:
       - ./appdata/db:/var/lib/postgresql/data
 ```
