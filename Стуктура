@@ -1,0 +1,301 @@
+# Homelab ZFS Storage Structure — Proxmox VE
+
+Итоговая документация по созданию и настройке файлового хранилища на двух пулах ZFS (HDD `D14` и NVMe `M2TB`) в Proxmox VE, с правами для непривилегированных LXC, монтированием в контейнеры и добавлением хранилищ в PVE.
+
+---
+
+## 📋 Обзор структуры
+
+### Пул `D14` (HDD, точка монтирования `/mnt/D14`)
+
+| Датасет / папка | `recordsize` | `compression` | Назначение |
+| :--- | :--- | :--- | :--- |
+| `D14/data` | `1M` | `zstd` | Родитель *arr-стека (hardlink-совместимый) |
+| `D14/data/downloads` *(папка)* | — | — | Загрузки торрентов |
+| `D14/data/media` *(папка)* | — | — | Медиатека |
+| `D14/data/software` *(папка)* | — | — | Софт и установщики |
+| `D14/data/iso` *(папка)* | — | — | ISO-образы |
+| `D14/photos` | `128K` | `zstd` | Фото |
+| `D14/docs` | `128K` | `zstd` | Документы |
+| `D14/nvr` | `1M` | `off` | Записи NVR |
+| `D14/cloud` | `128K` | `zstd` | Данные облака (Nextcloud и т.п.) |
+| `D14/share` | `128K` | `zstd` | Общие SMB/NFS-шары |
+| `D14/backups` | `1M` | `zstd` | Бэкапы (PBS, restic, borg) |
+| `D14/games` | `1M` | `lz4` | Игровая библиотека |
+| `D14/projects` | `128K` | `zstd` | Git-репозитории, код |
+
+> **Критично:** `downloads/`, `media/`, `software/`, `iso/` — **папки** внутри одного датасета `D14/data`, а не отдельные датасеты. Это обеспечивает работу hardlink в Sonarr/Radarr и торрент-клиентах.
+
+### Пул `M2TB` (NVMe, точка монтирования `/M2TB`)
+
+| Датасет | `recordsize` | `compression` | Назначение |
+| :--- | :--- | :--- | :--- |
+| `M2TB/appdata` | `128K` | `zstd` | Данные приложений (Docker volumes, конфиги) |
+| `M2TB/stacks` | `128K` | `zstd` | Docker Compose-стеки |
+| `M2TB/vm` | — | `zstd` | Образы виртуальных машин (zvol) |
+| `M2TB/lxc` | `128K` | `zstd` | Данные LXC-контейнеров |
+| `M2TB/templates` | `128K` | `zstd` | Шаблоны LXC/VM |
+| `M2TB/docker` | `128K` | `zstd` | Docker root (если Docker на хосте) |
+| `M2TB/cache` | `128K` | `off` | Кэши приложений |
+
+---
+
+## 🛠️ Создание структуры
+
+### 1. Параметры пулов
+
+Свойства, применённые к пулам при создании (для справки — на существующих пулах `ashift` изменить нельзя):
+
+```bash
+# Пул M2TB (NVMe)
+zpool set autotrim=on M2TB
+zfs set mountpoint=/M2TB M2TB
+zfs set compression=lz4 M2TB
+zfs set atime=off M2TB
+zfs set xattr=sa M2TB
+zfs set acltype=posixacl M2TB
+zfs set sync=standard M2TB
+zfs set dedup=off M2TB
+zfs set primarycache=all M2TB
+zfs set secondarycache=all M2TB
+zfs set dnodesize=auto M2TB
+
+# Пул D14 (HDD)
+zpool set autotrim=off D14
+zfs set mountpoint=/mnt/D14 D14
+zfs set compression=lz4 D14
+zfs set atime=off D14
+zfs set xattr=sa D14
+zfs set acltype=posixacl D14
+zfs set sync=standard D14
+zfs set dedup=off D14
+zfs set primarycache=all D14
+zfs set secondarycache=all D14
+zfs set dnodesize=auto D14
+```
+
+### 2. Создание датасетов
+
+```bash
+# D14 — родитель *arr-стека (hardlink-совместимый)
+zfs create -p -o recordsize=1M -o compression=zstd D14/data
+
+# D14 — остальные датасеты
+zfs create -o recordsize=128K -o compression=zstd D14/photos
+zfs create -o recordsize=128K -o compression=zstd D14/docs
+zfs create -o recordsize=1M   -o compression=off  D14/nvr
+zfs create -o recordsize=128K -o compression=zstd D14/cloud
+zfs create -o recordsize=128K -o compression=zstd D14/share
+zfs create -o recordsize=1M   -o compression=zstd D14/backups
+zfs create -o recordsize=1M   -o compression=lz4  D14/games
+zfs create -o recordsize=128K -o compression=zstd D14/projects
+
+# M2TB — датасеты приложений
+zfs create -p -o recordsize=128K -o compression=zstd M2TB/appdata
+zfs create    -o recordsize=128K -o compression=zstd M2TB/stacks
+zfs create    -o recordsize=128K -o compression=zstd M2TB/templates
+zfs create    -o recordsize=128K -o compression=zstd M2TB/docker
+zfs create    -o recordsize=128K -o compression=off  M2TB/cache
+zfs create    -o compression=zstd M2TB/vm
+zfs create    -o recordsize=128K -o compression=zstd M2TB/lxc
+```
+
+### 3. Создание папок внутри `D14/data`
+
+```bash
+mkdir -p /mnt/D14/data/downloads
+mkdir -p /mnt/D14/data/media
+mkdir -p /mnt/D14/data/software
+mkdir -p /mnt/D14/data/iso
+```
+
+---
+
+## 🔐 Права для непривилегированных LXC
+
+Непривилегированные LXC используют диапазон UID/GID начиная с `100000`. Файлы `root:root` (UID 0) на хосте видны внутри контейнера как `nobody:nogroup` (65534), что делает их недоступными для записи. Решение — `chown 100000:100000` + `chmod 2775` (setgid) на хосте.
+
+### D14 (HDD)
+
+```bash
+# Родитель *arr-стека
+chown -R 100000:100000 /mnt/D14/data
+chmod -R 2775 /mnt/D14/data
+
+# Остальные датасеты
+chown -R 100000:100000 /mnt/D14/photos    && chmod -R 2775 /mnt/D14/photos
+chown -R 100000:100000 /mnt/D14/docs      && chmod -R 2775 /mnt/D14/docs
+chown -R 100000:100000 /mnt/D14/nvr       && chmod -R 2775 /mnt/D14/nvr
+chown -R 100000:100000 /mnt/D14/cloud     && chmod -R 2775 /mnt/D14/cloud
+chown -R 100000:100000 /mnt/D14/share     && chmod -R 2775 /mnt/D14/share
+chown -R 100000:100000 /mnt/D14/backups   && chmod -R 2775 /mnt/D14/backups
+chown -R 100000:100000 /mnt/D14/games     && chmod -R 2775 /mnt/D14/games
+chown -R 100000:100000 /mnt/D14/projects  && chmod -R 2775 /mnt/D14/projects
+```
+
+### M2TB (NVMe)
+
+```bash
+chown -R 100000:100000 /M2TB/stacks    && chmod -R 2775 /M2TB/stacks
+chown -R 100000:100000 /M2TB/appdata   && chmod -R 2775 /M2TB/appdata
+chown -R 100000:100000 /M2TB/lxc       && chmod -R 2775 /M2TB/lxc
+chown -R 100000:100000 /M2TB/templates && chmod -R 2775 /M2TB/templates
+chown -R 100000:100000 /M2TB/docker    && chmod -R 2775 /M2TB/docker
+chown -R 100000:100000 /M2TB/cache     && chmod -R 2775 /M2TB/cache
+```
+
+> **Почему `2775`, а не `0775`:** цифра `2` (setgid) гарантирует, что новые файлы и папки наследуют группу `100000`, а не группу создателя.
+
+---
+
+## 🔗 Монтирование датасетов в LXC
+
+Все точки монтирования внутри контейнера расположены в `/mnt/`. Замените `101` на ID вашего контейнера.
+
+```bash
+CTID=101 && \
+pct set $CTID -mp0  /mnt/D14/data,mp=/mnt/data && \
+pct set $CTID -mp1  /mnt/D14/photos,mp=/mnt/photos && \
+pct set $CTID -mp2  /mnt/D14/docs,mp=/mnt/docs && \
+pct set $CTID -mp3  /mnt/D14/nvr,mp=/mnt/nvr && \
+pct set $CTID -mp4  /mnt/D14/cloud,mp=/mnt/cloud && \
+pct set $CTID -mp5  /mnt/D14/share,mp=/mnt/share && \
+pct set $CTID -mp6  /mnt/D14/backups,mp=/mnt/backups && \
+pct set $CTID -mp7  /mnt/D14/games,mp=/mnt/games && \
+pct set $CTID -mp8  /mnt/D14/projects,mp=/mnt/projects && \
+pct set $CTID -mp9  /mnt/D14/data/software,mp=/mnt/software && \
+pct set $CTID -mp10 /mnt/D14/data/iso,mp=/mnt/iso && \
+pct set $CTID -mp11 /M2TB/stacks,mp=/mnt/stacks && \
+pct set $CTID -mp12 /M2TB/appdata,mp=/mnt/appdata && \
+pct set $CTID -mp13 /M2TB/lxc,mp=/mnt/lxc && \
+pct set $CTID -mp14 /M2TB/templates,mp=/mnt/templates && \
+pct set $CTID -mp15 /M2TB/docker,mp=/mnt/docker && \
+pct set $CTID -mp16 /M2TB/cache,mp=/mnt/cache
+```
+
+> **Важно:** монтируется **только корень** `/mnt/D14/data` в `/mnt/data`, а не отдельные `downloads`/`media`. Иначе hardlink между ними перестанет работать (`EXDEV`).
+
+### Требования для Docker в LXC
+
+```bash
+pct set $CTID -features nesting=1,keyctl=1
+pct reboot $CTID
+```
+
+---
+
+## 💾 Добавление хранилищ в Proxmox VE
+
+### Хранилища для дисков VM и LXC (`zfspool`)
+
+```bash
+pvesm add zfspool M2TB-vm  --pool M2TB/vm  --content images,rootdir
+pvesm add zfspool M2TB-lxc --pool M2TB/lxc --content rootdir
+```
+
+### Хранилища для ISO и шаблонов (`dir`)
+
+```bash
+pvesm add dir D14-iso \
+  --path /mnt/D14/data/iso \
+  --content iso \
+  --is_mountpoint yes \
+  --shared 0
+
+pvesm add dir M2TB-templates \
+  --path /M2TB/templates \
+  --content vztmpl \
+  --is_mountpoint yes \
+  --shared 0
+```
+
+Проверка:
+
+```bash
+pvesm status
+```
+
+---
+
+## 🐳 Docker-стек Dockhand (пример)
+
+Размещение: `/mnt/stacks/dockhand/docker-compose.yml` (внутри LXC — `/mnt/stacks/dockhand/`).
+
+```yaml
+services:
+  dockhand:
+    image: fnsys/dockhand:latest
+    container_name: dockhand
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /mnt/appdata/dockhand:/app/data
+      - /mnt/stacks:/stacks
+    environment:
+      - TZ=Europe/Berlin
+      - DATA_DIR=/app/data
+      - STACKS_DIR=/stacks
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-changeme}
+```
+
+Запуск:
+
+```bash
+mkdir -p /mnt/stacks/dockhand
+cd /mnt/stacks/dockhand
+echo "ADMIN_PASSWORD=ваш_надёжный_пароль" > .env
+docker compose up -d
+```
+
+---
+
+## ✅ Проверка
+
+```bash
+# Свойства пулов и датасетов
+zpool get all D14
+zpool get all M2TB
+zfs list -o name,used,avail,recordsize,compression,mountpoint -r D14
+zfs list -o name,used,avail,recordsize,compression,mountpoint -r M2TB
+
+# Точки монтирования в контейнере
+pct config 101 | grep -E '^mp[0-9]+:'
+
+# Права внутри контейнера (должно быть 0 0, что соответствует 100000:100000 на хосте)
+pct enter 101
+ls -ln /mnt
+
+# Проверка hardlink (после импорта в *arr)
+stat -c '%i %h %n' /mnt/data/media/example.mkv /mnt/data/downloads/example.mkv
+```
+
+Ожидаемо: одинаковый inode (`%i`), `%h` > 1.
+
+---
+
+## ⚠️ Ключевые ограничения и замечания
+
+| Параметр | Значение | Изменяемость |
+| :--- | :--- | :--- |
+| `ashift` | `12` (4K) | **Нет.** Только при создании пула. |
+| `normalization` | `formD` | **Нет.** Только при создании. |
+| `compression`, `xattr`, `acltype`, `dedup`, `recordsize`, `dnodesize` | — | Применяются к **новым** данным. Для существующих — перезапись. |
+| `autotrim`, `mountpoint`, `atime`, `sync`, `primarycache`, `secondarycache` | — | Применяются **немедленно**. |
+| `acltype` | `posixacl` | Единственный рабочий тип ACL в Linux. `nfsv4` игнорируется. |
+| `aclinherit` | (по умолчанию) | На POSIX ACL не влияет. |
+| `atime` | `off` | Оптимально для производительности. |
+
+---
+
+## 📌 Правила, которые нельзя нарушать
+
+1. **`downloads/`, `media/`, `software/`, `iso/` — папки внутри `D14/data`, а не отдельные датасеты.** Иначе hardlink в *arr-стеке сломается (`EXDEV`).
+2. **`chown 100000:100000` + `chmod 2775`** на всех датасетах, которые монтируются в непривилегированные LXC.
+3. **Монтировать в LXC только корень `D14/data`**, а не отдельные подпапки.
+4. **`nesting=1,keyctl=1`** обязательно для LXC с Docker.
+5. **Свойства `dir`-хранилищ в PVE** (`--is_mountpoint yes`) сообщают Proxmox, что путь уже смонтирован ZFS, и он не пытается монтировать его самостоятельно.
