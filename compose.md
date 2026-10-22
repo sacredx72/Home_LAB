@@ -295,14 +295,21 @@ services:
     environment:
       - DB_HOSTNAME=immich-db
       - DB_USERNAME=immich
-      - DB_PASSWORD=...
+      - DB_PASSWORD=...   # ваш пароль
       - DB_DATABASE_NAME=immich
       - REDIS_HOSTNAME=immich-redis
+      - TZ=Asia/Yekaterinburg
     volumes:
       - /mnt/photos:/usr/src/app/upload
-      - ./appdata/server:/etc/localtime:ro
+      - /etc/localtime:/etc/localtime:ro
+      - ./appdata/server:/config
     devices:
       - /dev/dri:/dev/dri
+    depends_on:
+      immich-db:
+        condition: service_healthy
+      immich-redis:
+        condition: service_started
 
   immich-machine-learning:
     image: ghcr.io/immich-app/immich-machine-learning:release-openvino
@@ -321,14 +328,19 @@ services:
   immich-db:
     image: ghcr.io/immich-app/postgres:16-vectorchord1.1.1
     container_name: immich_db
-    restart: unless-stopped
     environment:
-      - POSTGRES_PASSWORD=immich   # замените на ваш пароль
+      - POSTGRES_PASSWORD=...   # ваш пароль
       - POSTGRES_USER=immich
       - POSTGRES_DB=immich
       - POSTGRES_INITDB_ARGS=--data-checksums
     volumes:
       - ./appdata/db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U immich -d immich"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s   # даём базе время на первый запуск
 ```
 
 ---
