@@ -303,6 +303,9 @@ services:
       - /mnt/photos:/usr/src/app/upload
       - /etc/localtime:/etc/localtime:ro
       - ./appdata/server:/config
+    extends:
+      file: hwaccel.transcoding.yml   #  Загрузите файл: Скачайте последнюю версию hwaccel.transcoding.yml из официального репозитория Immich. Поместите его в папку вашего стека, то есть в /mnt/stacks/immich/, рядом с compose.yaml
+      service: quicksync  # Выберите бэкенд для вашего Intel iGPU
     devices:
       - /dev/dri:/dev/dri
     depends_on:
