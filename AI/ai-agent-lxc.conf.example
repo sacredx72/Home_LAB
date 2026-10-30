@@ -1,0 +1,42 @@
+# =============================================================================
+#  Пример конфига непривилегированного LXC для AI Agent Stack (Proxmox VE)
+#  Файл на хосте: /etc/pve/lxc/<VMID>.conf
+#  Драйвер NVIDIA ДОЛЖЕН быть установлен на хосте Proxmox (ветка 570/580,
+#  версия >= 570.26 для образа Unsloth). VFIO/vfio-pci для LXC НЕ нужен.
+#  Проверить мажоры устройств на ХОСТЕ:  ls -l /dev/nvidia* /dev/dri/*
+#  (195 = nvidia, 236 или 507 = nvidia-uvm в зависимости от ядра, 226 = dri)
+# =============================================================================
+
+arch: amd64
+cores: 8
+memory: 49152
+swap: 8192
+hostname: ai-agent
+unprivileged: 1
+# nesting и keyctl обязательны для Docker внутри LXC
+features: nesting=1,keyctl=1
+onboot: 1
+ostype: debian
+rootfs: local-lvm:vm-disk-0,size=60G
+net0: bridge=vmbr0,firewall=1,ip=dhcp,type=veth
+
+# --- Диск с моделями ----------------------------------------------------------
+# Датасет(ы) ZFS с хоста; создаёт и прописывает скрипт scripts/setup-zfs.sh
+# (запуск на хосте: bash scripts/setup-zfs.sh --pool tank --ctid <VMID>).
+# ВАЖНО: rbind — обычный bind/mp0 НЕ показывает вложенные ZFS-датасеты
+# (подкаталоги ollama/gguf/... внутри контейнера будут пустыми).
+lxc.mount.entry: /tank/ai mnt/model none rbind,optional,create=dir 0 0
+# Без ZFS: верните bind-маунт обычного каталога — mp0: /путь/к/диску,mp=/mnt/model
+
+# --- NVIDIA GTX 1080 Ti -------------------------------------------------------
+lxc.cgroup2.devices.allow: c 195:* rwm
+lxc.cgroup2.devices.allow: c 236:* rwm
+lxc.cgroup2.devices.allow: c 507:* rwm
+lxc.mount.entry: /dev/nvidia0 dev/nvidia0 none bind,optional,create=file
+lxc.mount.entry: /dev/nvidiactl dev/nvidiactl none bind,optional,create=file
+lxc.mount.entry: /dev/nvidia-uvm dev/nvidia-uvm none bind,optional,create=file
+lxc.mount.entry: /dev/nvidia-uvm-tools dev/nvidia-uvm-tools none bind,optional,create=file
+
+# --- Intel iGPU (встройка 14500HX) — VA-API/OVC, опционально ------------------
+lxc.cgroup2.devices.allow: c 226:* rwm
+lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir
